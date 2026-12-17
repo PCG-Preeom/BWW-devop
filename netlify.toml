@@ -7,3 +7,9 @@
 
 [functions."bww-scan"]
   schedule = "@weekly"
+
+[functions."keep-alive"]
+  schedule = "@daily"
+
+[functions."opportunity-scan"]
+  schedule = "@daily"

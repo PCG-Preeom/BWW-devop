@@ -3528,3 +3528,9 @@ body.presentation-mode .tour-controls {
     transform: rotate(45deg);
     font-size: 11px;
 }
+
+/* Nearby opportunities (approved closings/listings) */
+.map-icon-marker--opp { background: #7c3aed; color: #fff; border: 2px solid #fff; }
+.map-icon-marker--opp-bank { background: #0f766e; }
+.map-icon-marker--opp-closure { background: #7c3aed; }
+.map-icon-marker--opp-listing { background: #c2410c; }

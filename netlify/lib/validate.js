@@ -57,6 +57,7 @@ const FIELDS = {
     lat: { label: 'Latitude', parse: num(-90, 90) },
     lng: { label: 'Longitude', parse: num(-180, 180) },
     radius_miles: { label: 'Radius', parse: num(0.01, 50) },
+    district: { label: 'District', parse: str(1, 100) },
     combo: { label: 'Combo', parse: bool },
     active: { label: 'Active', parse: bool },
 };
@@ -68,10 +69,10 @@ const REQUIRED = {
     dunkin: ['external_id', 'address', 'region', 'lat', 'lng'],
 };
 const OPTIONAL = {
-    mp: ['active'],
-    bww_pa: ['active'],
-    bww_nj: ['active'],
-    dunkin: ['property_name', 'combo', 'active'],
+    mp: ['district', 'active'],
+    bww_pa: ['district', 'active'],
+    bww_nj: ['district', 'active'],
+    dunkin: ['property_name', 'district', 'combo', 'active'],
 };
 
 function cleanLocation(type, input, { partial = false } = {}) {
@@ -82,7 +83,7 @@ function cleanLocation(type, input, { partial = false } = {}) {
         const value = input[name];
         const present = value !== undefined && value !== null && value !== '';
         if (!present) {
-            if (name === 'property_name' && value === '') out[name] = null;
+            if ((name === 'property_name' || name === 'district') && value === '') out[name] = null;
             else if (!partial && REQUIRED[type].includes(name)) {
                 throw new HttpError(400, 'bad_field', `${FIELDS[name].label} is required.`);
             }

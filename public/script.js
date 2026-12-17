@@ -379,18 +379,21 @@ const LOCATION_FIELD_DEFS = {
         { name: 'lat', label: 'Latitude', type: 'number' },
         { name: 'lng', label: 'Longitude', type: 'number' },
         { name: 'radius_miles', label: 'Radius (mi)', type: 'number' },
+        { name: 'district', label: 'District (optional)', type: 'text' },
     ],
     bww_pa: [
         { name: 'name', label: 'Name', type: 'text' },
         { name: 'address', label: 'Address', type: 'text' },
         { name: 'lat', label: 'Latitude', type: 'number' },
         { name: 'lng', label: 'Longitude', type: 'number' },
+        { name: 'district', label: 'District (optional)', type: 'text' },
     ],
     bww_nj: [
         { name: 'name', label: 'Name', type: 'text' },
         { name: 'address', label: 'Address', type: 'text' },
         { name: 'lat', label: 'Latitude', type: 'number' },
         { name: 'lng', label: 'Longitude', type: 'number' },
+        { name: 'district', label: 'District (optional)', type: 'text' },
     ],
     dunkin: [
         { name: 'external_id', label: 'ID', type: 'text' },
@@ -399,6 +402,7 @@ const LOCATION_FIELD_DEFS = {
         { name: 'lat', label: 'Latitude', type: 'number' },
         { name: 'lng', label: 'Longitude', type: 'number' },
         { name: 'property_name', label: 'Property name (optional)', type: 'text' },
+        { name: 'district', label: 'District (optional)', type: 'text' },
         { name: 'combo', label: 'Combo (Dunkin/Baskin-Robbins)', type: 'checkbox' },
     ],
 };
@@ -574,6 +578,7 @@ function switchAdminTab(tabId) {
     document.querySelectorAll('.admin-tab').forEach((btn) => { btn.classList.toggle('active', btn.dataset.tab === tabId); });
     if (tabId === 'adminUsersTab') loadAdminUsers();
     else if (tabId === 'adminScanTab') loadBwwScan();
+    else if (tabId === 'adminOppTab') loadOpportunities();
     else loadAdminLocations();
 }
 
@@ -805,12 +810,180 @@ async function runBwwScan() {
         : `Scan finished: ${r.newCount} new store${r.newCount === 1 ? '' : 's'} found (${r.total} listed).`;
 }
 
+// ---------- Nearby opportunities (daily closings scan review) ----------
+const OPP_ICONS = { bank: 'fas fa-building-columns', closure: 'fas fa-industry', listing: 'fas fa-tag' };
+const OPP_KIND_LABELS = { bank: 'Bank closing', closure: 'Business closure', listing: 'Listing' };
+
+function setOpportunityBadge(count) {
+    const badge = document.getElementById('adminOppBadge');
+    if (!badge) return;
+    badge.textContent = String(count);
+    badge.hidden = !count;
+}
+
+async function refreshOpportunityBadge() {
+    const res = await authFetch('/.netlify/functions/admin-opportunities').catch(() => null);
+    if (!res?.ok) return;
+    const { pending } = await res.json();
+    setOpportunityBadge(pending.length);
+}
+
+async function postOpportunityAction(payload) {
+    const res = await authFetch('/.netlify/functions/admin-opportunities', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    }).catch(() => null);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    return { ok: !!res?.ok, data };
+}
+
+async function loadOpportunities() {
+    const body = document.getElementById('adminOppBody');
+    const status = document.getElementById('adminOppStatus');
+    if (!body || !status) return;
+    body.textContent = '';
+    const res = await authFetch('/.netlify/functions/admin-opportunities').catch(() => null);
+    if (!res?.ok) {
+        status.textContent = 'Could not load opportunities. Has supabase-opportunities.sql been run?';
+        return;
+    }
+    const { pending, lastRun } = await res.json();
+    status.textContent = lastRun
+        ? `Last scan ${new Date(lastRun.ran_at).toLocaleString()}: ${lastRun.checked} events checked, ${lastRun.new_matches} new nearby.`
+            + (lastRun.note ? ` Problems: ${lastRun.note}` : '')
+        : 'No scan has run yet. Click Scan now.';
+    setOpportunityBadge(pending.length);
+
+    if (!pending.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 3;
+        td.textContent = 'Nothing new near our sites.';
+        tr.append(td);
+        body.append(tr);
+        return;
+    }
+    pending.forEach((row) => body.append(renderOpportunityRow(row)));
+}
+
+function renderOpportunityRow(row) {
+    const tr = document.createElement('tr');
+
+    const whatTd = document.createElement('td');
+    const icon = document.createElement('i');
+    icon.className = OPP_ICONS[row.kind] || 'fas fa-circle';
+    const title = document.createElement('b');
+    title.textContent = ` ${row.title}`;
+    const meta = [OPP_KIND_LABELS[row.kind], row.event_date ? `effective ${row.event_date}` : null, row.details].filter(Boolean).join(' · ');
+    whatTd.append(icon, title, document.createElement('br'), document.createTextNode(row.address || ''), document.createElement('br'));
+    const small = document.createElement('small');
+    small.textContent = `${meta} `;
+    whatTd.append(small);
+    if (row.url) {
+        const link = document.createElement('a');
+        link.href = row.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Source';
+        whatTd.append(link);
+    }
+    tr.append(whatTd);
+
+    const nearTd = document.createElement('td');
+    nearTd.textContent = `${row.distance_mi} mi from ${row.location_label}`
+        + ` (radius ${row.radius_mi} mi)${row.district ? ` · ${row.district}` : ''}`;
+    if (row.lat != null && row.lng != null) {
+        const view = document.createElement('button');
+        view.textContent = 'View';
+        view.addEventListener('click', () => {
+            closeAdminPanel();
+            map.setView([row.lat, row.lng], 15);
+        });
+        nearTd.append(document.createElement('br'), view);
+    }
+    tr.append(nearTd);
+
+    const actionsTd = document.createElement('td');
+    const approveBtn = document.createElement('button');
+    approveBtn.textContent = 'Add to map';
+    approveBtn.addEventListener('click', () => reviewOpportunity(row, 'approve'));
+    const dismissBtn = document.createElement('button');
+    dismissBtn.textContent = 'Dismiss';
+    dismissBtn.className = 'danger';
+    dismissBtn.addEventListener('click', () => reviewOpportunity(row, 'dismiss'));
+    actionsTd.append(approveBtn, dismissBtn);
+    tr.append(actionsTd);
+    return tr;
+}
+
+async function reviewOpportunity(row, action) {
+    const status = document.getElementById('adminOppStatus');
+    const { ok, data } = await postOpportunityAction({ action, id: row.id });
+    if (!ok) {
+        status.textContent = data.message || 'That did not work. Please try again.';
+        return;
+    }
+    showToast(action === 'approve' ? `${row.title} added to the map.` : 'Dismissed.', 'success');
+    if (action === 'approve') loadOpportunityLayer();
+    loadOpportunities();
+}
+
+async function runOpportunityScanNow() {
+    const button = document.getElementById('adminOppScanBtn');
+    const status = document.getElementById('adminOppStatus');
+    button.disabled = true;
+    status.textContent = 'Checking bank closings and WARN notices... this can take a few seconds.';
+    const { ok, data } = await postOpportunityAction({ action: 'scan' });
+    button.disabled = false;
+    if (!ok) {
+        status.textContent = data.message || 'The scan failed. Please try again later.';
+        return;
+    }
+    await loadOpportunities();
+    const r = data.result;
+    status.textContent = `Scan finished: ${r.newEvents} new event${r.newEvents === 1 ? '' : 's'}, ${r.newMatches} near our sites.`
+        + (r.errors?.length ? ` Problems: ${r.errors.join(' | ')}` : '');
+}
+
+// Approved opportunities as a map layer.
+const opportunityLayer = L.layerGroup();
+
+function opportunityIcon(kind) {
+    return L.divIcon({
+        className: '',
+        html: `<span class="map-icon-marker map-icon-marker--opp map-icon-marker--opp-${kind}" aria-hidden="true"><i class="${OPP_ICONS[kind] || 'fas fa-circle'}"></i></span>`,
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
+        popupAnchor: [0, -15]
+    });
+}
+
+async function loadOpportunityLayer() {
+    const res = await authFetch('/.netlify/functions/opportunities').catch(() => null);
+    if (!res?.ok) return;
+    const { opportunities = [] } = await res.json();
+    opportunityLayer.clearLayers();
+    opportunities.forEach((o) => {
+        const lines = [
+            `<b>${escapeHtml(o.title)}</b>`,
+            escapeHtml(o.address || ''),
+            escapeHtml([OPP_KIND_LABELS[o.kind], o.event_date ? `effective ${o.event_date}` : null].filter(Boolean).join(' · ')),
+            escapeHtml(`${o.distance_mi} mi from ${o.location_label}${o.district ? ` · ${o.district}` : ''}`),
+        ];
+        if (o.url) lines.push(`<a href="${escapeHtml(o.url)}" target="_blank" rel="noopener noreferrer">Source</a>`);
+        L.marker([o.lat, o.lng], { icon: opportunityIcon(o.kind) }).bindPopup(lines.filter(Boolean).join('<br>')).addTo(opportunityLayer);
+    });
+    if (!map.hasLayer(opportunityLayer)) opportunityLayer.addTo(map);
+}
+
 function openAdminPanel() {
     if (getSession()?.role !== 'admin') return;
     document.getElementById('adminOverlay').hidden = false;
     cancelLocationEdit();
     switchAdminTab('adminUsersTab');
     refreshScanBadge();
+    refreshOpportunityBadge();
 }
 
 function closeAdminPanel() {
@@ -2794,6 +2967,7 @@ async function initializeApp() {
     drawAllMPRadii();
     drawAllBWWRadii();
     loadPinnedAddresses();
+    loadOpportunityLayer();
     applySharedViewFromUrl();
 }
 
@@ -2804,6 +2978,7 @@ async function refreshMapData() {
         fillSelects();
         drawAllMPRadii();
         drawAllBWWRadii();
+        loadOpportunityLayer();
     } catch {
         // Session likely expired; the next authenticated action will re-lock the app.
     }

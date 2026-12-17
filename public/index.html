@@ -86,7 +86,7 @@
                         <button class="icon-btn" id="presentationToggle" onclick="togglePresentationView()" title="Presentation View" aria-label="Toggle presentation view"><i class="fas fa-expand"></i></button>
                         <button class="icon-btn" id="themeToggle" onclick="toggleDarkMode()" title="Toggle Dark Mode" aria-label="Toggle dark mode"><i class="fas fa-moon"></i></button>
                         </div>
-                        <div class="version-badge">v3.14</div>
+                        <div class="version-badge">v3.15</div>
                     </div>
                 </div>
                 <details class="legend-details">
@@ -253,6 +253,7 @@
                 <button type="button" class="admin-tab active" data-tab="adminUsersTab" onclick="switchAdminTab('adminUsersTab')">Users</button>
                 <button type="button" class="admin-tab" data-tab="adminLocationsTab" onclick="switchAdminTab('adminLocationsTab')">Locations</button>
                 <button type="button" class="admin-tab" data-tab="adminScanTab" onclick="switchAdminTab('adminScanTab')">New BWW stores <span id="adminScanBadge" class="admin-badge" hidden></span></button>
+                <button type="button" class="admin-tab" data-tab="adminOppTab" onclick="switchAdminTab('adminOppTab')">Nearby opportunities <span id="adminOppBadge" class="admin-badge" hidden></span></button>
             </div>
 
             <div id="adminUsersTab" class="admin-tab-panel">
@@ -331,6 +332,24 @@
                         </tr>
                     </thead>
                     <tbody id="adminScanBody"></tbody>
+                </table>
+            </div>
+
+            <div id="adminOppTab" class="admin-tab-panel" hidden>
+                <div class="admin-scan-bar">
+                    <button type="button" id="adminOppScanBtn" onclick="runOpportunityScanNow()">Scan now</button>
+                    <span id="adminOppStatus" class="admin-scan-status"></span>
+                </div>
+                <p class="hint">Bank branch closings (FDIC) and business closures (PA WARN notices) inside an MP radius, 5 miles of a BWW, or 1 mile of a Dunkin. Runs by itself every day. Approve to show it on the map, or dismiss it.</p>
+                <table class="admin-users-table">
+                    <thead>
+                        <tr>
+                            <th>Opportunity</th>
+                            <th>Near</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody id="adminOppBody"></tbody>
                 </table>
             </div>
         </div>
