@@ -6,7 +6,8 @@
 // are marked `pending` for admin review, the rest `out_of_range`.
 const crypto = require('crypto');
 const { rest } = require('./supabase');
-const { geocode } = require('./bwwscan');
+const { geocode, inServiceArea } = require('./bwwscan');
+const { fetchListings } = require('./listings');
 
 const FDIC_URL = 'https://api.fdic.gov/banks/history';
 const PA_WARN_URL = 'https://www.pa.gov/agencies/dli/programs-services/workforce-development-home/warn-requirements/warn-notices';
@@ -243,10 +244,90 @@ async function fetchPaWarn(now = new Date()) {
     return warnEvents(entries, now);
 }
 
-async function geocodeEvent(event) {
-    const parts = splitAddress(event.address || '');
+// ---------- Geocoding ----------
+// Street addresses go to the US Census geocoder first (free, no key, no one-per-second limit,
+// so several run in parallel). Whatever it cannot place falls back to OpenStreetMap Nominatim
+// (one per second): street-level when there is a street, otherwise the city centre, which is
+// flagged as approximate.
+const CENSUS_URL = 'https://geocoding.geo.census.gov/geocoder/locations/onelineaddress';
+const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
+
+async function censusGeocode(address) {
+    const params = new URLSearchParams({ address, benchmark: 'Public_AR_Current', format: 'json' });
+    try {
+        const res = await fetch(`${CENSUS_URL}?${params}`, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } });
+        if (!res.ok) return null;
+        const d = JSON.parse(await res.text());
+        const m = d && d.result && Array.isArray(d.result.addressMatches) ? d.result.addressMatches[0] : null;
+        if (!m || !m.coordinates) return null;
+        const lat = Number(m.coordinates.y);
+        const lng = Number(m.coordinates.x);
+        return Number.isFinite(lat) && Number.isFinite(lng) && inServiceArea(lat, lng) ? { lat, lng } : null;
+    } catch {
+        return null;
+    }
+}
+
+// "..., City, PA 19103" or "City, PA" -> { street, city, state }
+function addressParts(address) {
+    const m = /^(?:(.*?),\s*)?([^,]+?),\s*(PA|NJ|Pennsylvania|New Jersey)\.?(?:,?\s*\d{5}(?:-\d{4})?)?\s*$/i.exec(String(address || '').trim());
+    if (!m) return null;
+    const st = m[3].length === 2 ? m[3].toLowerCase() : (/^new/i.test(m[3]) ? 'nj' : 'pa');
+    return { street: m[1] ? m[1].trim() : null, city: m[2].trim(), state: st };
+}
+
+async function cityGeocode(city, state) {
+    const params = new URLSearchParams({ format: 'json', limit: '1', countrycodes: 'us', city, state: state.toUpperCase() });
+    try {
+        const res = await fetch(`${NOMINATIM_URL}?${params}`, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } });
+        if (!res.ok) return null;
+        const rows = JSON.parse(await res.text());
+        if (!Array.isArray(rows) || !rows[0]) return null;
+        const lat = Number(rows[0].lat);
+        const lng = Number(rows[0].lon);
+        return Number.isFinite(lat) && Number.isFinite(lng) && inServiceArea(lat, lng) ? { lat, lng } : null;
+    } catch {
+        return null;
+    }
+}
+
+async function slowGeocode(event) {
+    const parts = addressParts(event.address);
     if (!parts) return null;
-    return geocode(parts.street, parts.city, 'pa');
+    if (parts.street && /^\d/.test(parts.street)) {
+        const hit = await geocode(parts.street, parts.city, parts.state);
+        if (hit) return hit;
+    }
+    const hit = await cityGeocode(parts.city, parts.state);
+    return hit ? { ...hit, approx: true } : null;
+}
+
+// Fills lat/lng on the given events in place. Returns how many were placed.
+async function geocodeMissing(list, { censusBudget = 40, slowBudget = 10, sleepMs = 1100, concurrency = 6 } = {}) {
+    let placed = 0;
+    const needs = list.filter((e) => e.lat == null || e.lng == null);
+
+    const streetLevel = needs.filter((e) => /^\s*\d/.test(e.address || '')).slice(0, censusBudget);
+    for (let i = 0; i < streetLevel.length; i += concurrency) {
+        const batch = streetLevel.slice(i, i + concurrency);
+        const hits = await Promise.all(batch.map((e) => censusGeocode(e.address)));
+        hits.forEach((hit, j) => { if (hit) { Object.assign(batch[j], hit); placed += 1; } });
+    }
+
+    let budget = slowBudget;
+    for (const e of needs) {
+        if (budget <= 0) break;
+        if (e.lat != null && e.lng != null) continue;
+        const hit = await slowGeocode(e);
+        budget -= 1;
+        if (sleepMs) await sleep(sleepMs);
+        if (!hit) continue;
+        e.lat = hit.lat;
+        e.lng = hit.lng;
+        if (hit.approx) e.details = [e.details, 'approx. location (city only)'].filter(Boolean).join(' · ');
+        placed += 1;
+    }
+    return placed;
 }
 
 // ---------- Email alert (optional) ----------
@@ -337,7 +418,7 @@ function alertHtml(matches, siteUrl, now = new Date()) {
           <div style="font-size:12px;color:#6b7280;margin-top:10px;font-family:Arial,Helvetica,sans-serif;">Admin → Nearby opportunities → Add to map or Dismiss</div>
         </td></tr>
         <tr><td style="background:#0b0d10;border-radius:0 0 10px 10px;padding:14px 24px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#9ca3af;">
-          Sources: FDIC BankFind (bank branch closings) and PA Department of Labor WARN notices. Sent automatically by the daily PCG Map scan.
+          Sources: FDIC BankFind (bank branch closings), PA Department of Labor WARN notices, and LoopNet, Crexi and BizBuySell listings. Sent automatically by the daily PCG Map scan.
         </td></tr>
       </table>
     </td></tr>
@@ -412,11 +493,17 @@ async function recordRun(fields) {
     await rest('/opportunity_scan_runs', { method: 'POST', body: fields });
 }
 
-const SOURCES = { fdic: fetchFdicClosings, warn_pa: fetchPaWarn };
+const SOURCES = {
+    fdic: (now) => fetchFdicClosings(now),
+    warn_pa: (now) => fetchPaWarn(now),
+    listings: (now, errors) => fetchListings({ errors }),
+};
 
-async function runOpportunityScan({ maxGeocode = 15, sleepMs = 1100, notify = false, now = new Date(), sources = Object.keys(SOURCES) } = {}) {
+async function runOpportunityScan({
+    maxGeocode = 10, censusBudget = 40, sleepMs = 1100, notify = false, now = new Date(), sources = Object.keys(SOURCES),
+} = {}) {
     const locations = await loadLocations();
-    const existingRes = await rest('/opportunities?select=id,source_key,status,address&limit=50000');
+    const existingRes = await rest('/opportunities?select=id,source,source_key,kind,title,status,address,details,url,event_date&limit=50000');
     if (!existingRes.ok) throw new Error(`Could not read opportunities (status ${existingRes.status}). Did you run supabase-opportunities.sql?`);
     const existing = existingRes.data || [];
     const seen = new Set(existing.map((r) => r.source_key));
@@ -425,7 +512,7 @@ async function runOpportunityScan({ maxGeocode = 15, sleepMs = 1100, notify = fa
     let events = [];
     for (const name of sources) {
         try {
-            events = events.concat(await SOURCES[name](now));
+            events = events.concat(await SOURCES[name](now, errors));
         } catch (err) {
             errors.push(`${name}: ${err.message}`);
         }
@@ -439,18 +526,17 @@ async function runOpportunityScan({ maxGeocode = 15, sleepMs = 1100, notify = fa
         fresh.push(e);
     }
 
-    let budget = maxGeocode;
-    let geocoded = 0;
-    const rows = [];
-    for (const e of fresh) {
-        if ((e.lat == null || e.lng == null) && budget > 0) {
-            const coords = await geocodeEvent(e);
-            budget -= 1;
-            if (sleepMs) await sleep(sleepMs);
-            if (coords) { Object.assign(e, coords); geocoded += 1; }
-        }
-        rows.push(rowFor(e, locations));
+    // New events first; whatever budget is left goes to older events still missing coordinates.
+    const retryList = existing.filter((x) => x.status === 'no_coords' && x.address).map((x) => ({ ...x, lat: null, lng: null }));
+    const newNeeding = fresh.filter((e) => e.lat == null || e.lng == null).length;
+    let geocoded = await geocodeMissing(fresh, { censusBudget, slowBudget: maxGeocode, sleepMs });
+    const leftCensus = Math.max(0, censusBudget - newNeeding);
+    const leftSlow = Math.max(0, maxGeocode - newNeeding);
+    if (retryList.length && (leftCensus || leftSlow)) {
+        geocoded += await geocodeMissing(retryList, { censusBudget: leftCensus, slowBudget: leftSlow, sleepMs });
     }
+
+    const rows = fresh.map((e) => rowFor(e, locations));
     if (rows.length) {
         const ins = await rest('/opportunities?on_conflict=source_key', { method: 'POST', prefer: 'resolution=ignore-duplicates', body: rows });
         if (!ins.ok) {
@@ -459,17 +545,14 @@ async function runOpportunityScan({ maxGeocode = 15, sleepMs = 1100, notify = fa
         }
     }
 
-    // Retry geocoding for earlier events that still have no coordinates.
     const retried = [];
-    for (const r of existing.filter((x) => x.status === 'no_coords' && x.address)) {
-        if (budget <= 0) break;
-        const coords = await geocodeEvent(r);
-        budget -= 1;
-        if (sleepMs) await sleep(sleepMs);
-        if (!coords) continue;
-        const { source_key: _k, id: _i, ...patch } = rowFor({ ...r, ...coords }, locations);
-        const p = await rest(`/opportunities?id=eq.${r.id}`, { method: 'PATCH', body: { lat: coords.lat, lng: coords.lng, ...pick(patch) } });
-        if (p.ok) { geocoded += 1; if (patch.status === 'pending') retried.push({ ...r, ...patch }); }
+    for (const r of retryList.filter((x) => x.lat != null && x.lng != null)) {
+        const full = rowFor(r, locations);
+        const p = await rest(`/opportunities?id=eq.${r.id}`, {
+            method: 'PATCH',
+            body: { lat: r.lat, lng: r.lng, details: r.details || null, ...pick(full) },
+        });
+        if (p.ok && full.status === 'pending') retried.push(full);
     }
 
     const matches = rows.filter((r) => r.status === 'pending').concat(retried);
@@ -492,5 +575,6 @@ module.exports = {
     FDIC_URL, PA_WARN_URL, radiusFor, miles, locationLabel, matchPoint,
     fdicQueryUrl, parseFdic, fetchFdicClosings,
     htmlToLines, parseWarnHtml, extractAddresses, splitAddress, parseUsDate, warnEvents, fetchPaWarn,
+    addressParts, censusGeocode, geocodeMissing,
     alertSubject, alertHtml, alertText, sendAlert, runOpportunityScan,
 };

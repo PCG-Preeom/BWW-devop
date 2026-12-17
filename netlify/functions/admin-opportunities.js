@@ -4,7 +4,9 @@ const { rest } = require('../lib/supabase');
 const { runOpportunityScan } = require('../lib/opportunities');
 
 const COLUMNS = 'id,source,kind,title,address,lat,lng,event_date,url,details,location_label,location_type,district,distance_mi,radius_mi,status,first_seen';
-const ADMIN_SCAN_GEOCODE_LIMIT = 3; // keeps a button-triggered scan under Netlify's 10 second limit
+// Small budgets keep a button-triggered scan under Netlify's 10 second limit; the daily run does the rest.
+const ADMIN_SCAN_GEOCODE_LIMIT = 2;
+const ADMIN_SCAN_CENSUS_LIMIT = 12;
 
 async function overview() {
     const pending = await rest(`/opportunities?status=eq.pending&select=${COLUMNS}&order=distance_mi.asc`);
@@ -39,7 +41,7 @@ exports.handler = wrap(async (event) => {
     switch (body.action) {
         case 'scan': {
             try {
-                return json(200, { result: await runOpportunityScan({ maxGeocode: ADMIN_SCAN_GEOCODE_LIMIT }) });
+                return json(200, { result: await runOpportunityScan({ maxGeocode: ADMIN_SCAN_GEOCODE_LIMIT, censusBudget: ADMIN_SCAN_CENSUS_LIMIT }) });
             } catch (err) {
                 console.error(err);
                 throw new HttpError(502, 'scan_failed', err.message);

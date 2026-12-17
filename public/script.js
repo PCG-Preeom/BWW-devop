@@ -812,7 +812,7 @@ async function runBwwScan() {
 
 // ---------- Nearby opportunities (daily closings scan review) ----------
 const OPP_ICONS = { bank: 'fas fa-building-columns', closure: 'fas fa-industry', listing: 'fas fa-tag' };
-const OPP_KIND_LABELS = { bank: 'Bank closing', closure: 'Business closure', listing: 'Listing' };
+const OPP_KIND_LABELS = { bank: 'Bank closing', closure: 'Business closure', listing: 'For sale / lease' };
 
 function setOpportunityBadge(count) {
     const badge = document.getElementById('adminOppBadge');
@@ -933,7 +933,7 @@ async function runOpportunityScanNow() {
     const button = document.getElementById('adminOppScanBtn');
     const status = document.getElementById('adminOppStatus');
     button.disabled = true;
-    status.textContent = 'Checking bank closings and WARN notices... this can take a few seconds.';
+    status.textContent = 'Checking bank closings, WARN notices and listings... this can take a few seconds.';
     const { ok, data } = await postOpportunityAction({ action: 'scan' });
     button.disabled = false;
     if (!ok) {
