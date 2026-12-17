@@ -345,21 +345,40 @@ function alertHtml(matches, siteUrl, now = new Date()) {
 </body></html>`;
 }
 
-async function sendAlert(matches, now = new Date()) {
-    const key = process.env.RESEND_API_KEY;
+// Two ways to send, checked in this order:
+//   1. Google Workspace / Gmail: GMAIL_USER (the sending address) + GMAIL_APP_PASSWORD (a 16-character app password).
+//   2. Resend: RESEND_API_KEY (+ ALERT_EMAIL_FROM on a verified domain).
+// Recipients always come from ALERT_EMAIL_TO (comma-separated). With neither set, no email is sent.
+async function sendAlert(matches, now = new Date(), { createTransport } = {}) {
     const to = (process.env.ALERT_EMAIL_TO || '').split(',').map((s) => s.trim()).filter(Boolean);
-    if (!key || !to.length || !matches.length) return false;
+    if (!to.length || !matches.length) return false;
     const siteUrl = process.env.URL || 'https://bww-devop.netlify.app'; // Netlify sets URL to the site's main address
+    const message = {
+        subject: alertSubject(matches),
+        html: alertHtml(matches, siteUrl, now),
+        text: alertText(matches, siteUrl),
+    };
+
+    const gmailUser = process.env.GMAIL_USER;
+    const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').replace(/\s+/g, ''); // Google shows it with spaces
+    if (gmailUser && gmailPass) {
+        const make = createTransport || require('nodemailer').createTransport;
+        const transport = make({
+            host: 'smtp.gmail.com',
+            port: 465,
+            secure: true,
+            auth: { user: gmailUser, pass: gmailPass },
+        });
+        await transport.sendMail({ from: `PCG Map <${gmailUser}>`, to: to.join(', '), ...message });
+        return true;
+    }
+
+    const key = process.env.RESEND_API_KEY;
+    if (!key) return false;
     const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            from: process.env.ALERT_EMAIL_FROM || 'PCG Map <onboarding@resend.dev>',
-            to,
-            subject: alertSubject(matches),
-            html: alertHtml(matches, siteUrl, now),
-            text: alertText(matches, siteUrl),
-        }),
+        body: JSON.stringify({ from: process.env.ALERT_EMAIL_FROM || 'PCG Map <onboarding@resend.dev>', to, ...message }),
     });
     return res.ok;
 }

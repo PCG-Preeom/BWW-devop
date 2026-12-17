@@ -1,6 +1,6 @@
 // Runs daily (see the schedule in netlify.toml). Scheduled functions have no public URL.
 // Reads bank branch closings and WARN closures, matches them to our sites, and emails
-// new matches when RESEND_API_KEY and ALERT_EMAIL_TO are set.
+// new matches to ALERT_EMAIL_TO when GMAIL_USER + GMAIL_APP_PASSWORD (or RESEND_API_KEY) are set.
 const { runOpportunityScan } = require('../lib/opportunities');
 
 exports.handler = async () => {

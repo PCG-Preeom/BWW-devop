@@ -186,6 +186,24 @@ test('sendAlert emails matches only when Resend is configured', async () => {
     delete process.env.ALERT_EMAIL_TO;
 });
 
+test('sendAlert uses Gmail SMTP when a Google app password is set', async () => {
+    const sent = [];
+    let options;
+    const createTransport = (o) => { options = o; return { sendMail: async (m) => { sent.push(m); } }; };
+    const match = { kind: 'closure', title: 'Gap, LLC closing', address: '1800 Arch St', distance_mi: 0.42, location_label: 'Dunkin #304863', radius_mi: 1 };
+    process.env.ALERT_EMAIL_TO = 'ops@pcg.com';
+    process.env.GMAIL_USER = 'alerts@pcg.com';
+    process.env.GMAIL_APP_PASSWORD = 'abcd efgh ijkl mnop';
+    process.env.RESEND_API_KEY = 'should-not-be-used';
+    assert.equal(await opp.sendAlert([match], new Date(), { createTransport }), true);
+    assert.equal(options.host, 'smtp.gmail.com');
+    assert.equal(options.auth.pass, 'abcdefghijklmnop');
+    assert.equal(sent[0].from, 'PCG Map <alerts@pcg.com>');
+    assert.equal(sent[0].to, 'ops@pcg.com');
+    assert.ok(sent[0].html.includes('PEOPLE CAPITAL GROUP'));
+    ['ALERT_EMAIL_TO', 'GMAIL_USER', 'GMAIL_APP_PASSWORD', 'RESEND_API_KEY'].forEach((k) => delete process.env[k]);
+});
+
 test('admin-opportunities requires an admin and approves pending items', async () => {
     const handler = require('../netlify/functions/admin-opportunities').handler;
     mockFetch(router([['GET', '/auth/v1/user', { status: 401, body: {} }]]));
