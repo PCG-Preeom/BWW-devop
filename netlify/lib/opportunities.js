@@ -250,24 +250,115 @@ async function geocodeEvent(event) {
 }
 
 // ---------- Email alert (optional) ----------
-// Sends one email listing new nearby opportunities. Needs RESEND_API_KEY and ALERT_EMAIL_TO
+// Sends one branded email listing new nearby opportunities. Needs RESEND_API_KEY and ALERT_EMAIL_TO
 // (comma-separated) in the Netlify environment; does nothing if they are not set.
-async function sendAlert(matches) {
+const KIND_STYLE = {
+    bank: { icon: '🏦', label: 'Bank branch closing', color: '#0f766e' },
+    closure: { icon: '🏭', label: 'Business closure', color: '#7c3aed' },
+    listing: { icon: '🏷️', label: 'For sale / lease', color: '#c2410c' },
+};
+
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function prettyDate(iso) {
+    if (!iso) return null;
+    const d = new Date(`${iso}T12:00:00Z`);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+}
+
+function alertSubject(matches) {
+    const n = matches.length;
+    const first = matches[0];
+    const near = first.district || first.location_label;
+    return n === 1
+        ? `PCG Map: ${(KIND_STYLE[first.kind] || {}).label || 'Opportunity'} ${first.distance_mi} mi from ${near}`
+        : `PCG Map: ${n} new opportunities near our sites`;
+}
+
+function alertText(matches, siteUrl) {
+    const lines = matches.map((m) => `${(KIND_STYLE[m.kind] || {}).icon || '•'} ${m.title} — ${m.address || 'address n/a'}\n`
+        + `   ${m.distance_mi} mi from ${m.location_label}${m.district ? ` (${m.district})` : ''}`
+        + `${m.event_date ? `, effective ${prettyDate(m.event_date)}` : ''}${m.url ? `\n   ${m.url}` : ''}`);
+    return `${lines.join('\n\n')}\n\nReview them in PCG Map > Admin > Nearby opportunities: ${siteUrl}`;
+}
+
+function alertHtml(matches, siteUrl, now = new Date()) {
+    const sorted = [...matches].sort((a, b) => (a.distance_mi || 0) - (b.distance_mi || 0));
+    const cards = sorted.map((m) => {
+        const k = KIND_STYLE[m.kind] || { icon: '•', label: 'Opportunity', color: '#475569' };
+        const mapsUrl = m.lat != null && m.lng != null
+            ? `https://www.google.com/maps/search/?api=1&query=${m.lat},${m.lng}`
+            : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(m.address || '')}`;
+        const meta = [m.event_date ? `Effective ${prettyDate(m.event_date)}` : null, m.details].filter(Boolean).map(esc).join(' &nbsp;·&nbsp; ');
+        return `
+        <tr><td style="padding:0 0 14px 0;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;border:1px solid #e5e7eb;border-left:4px solid ${k.color};border-radius:8px;">
+            <tr><td style="padding:16px 18px;font-family:Arial,Helvetica,sans-serif;">
+              <div style="font-size:11px;font-weight:bold;letter-spacing:.06em;text-transform:uppercase;color:${k.color};">${k.icon} ${esc(k.label)}</div>
+              <div style="font-size:17px;font-weight:bold;color:#111827;margin:6px 0 4px;">${esc(m.title)}</div>
+              <div style="font-size:14px;color:#374151;">${esc(m.address || 'Address not listed')}</div>
+              ${meta ? `<div style="font-size:13px;color:#6b7280;margin-top:4px;">${meta}</div>` : ''}
+              <table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr>
+                <td style="background:#fef3c7;border-radius:999px;padding:6px 12px;font-size:13px;font-weight:bold;color:#92400e;font-family:Arial,Helvetica,sans-serif;">
+                  📍 ${esc(m.distance_mi)} mi from ${esc(m.location_label)}${m.district ? ` · ${esc(m.district)}` : ''}
+                </td>
+                ${m.radius_mi ? `<td style="padding-left:8px;font-size:12px;color:#6b7280;font-family:Arial,Helvetica,sans-serif;">inside its ${esc(m.radius_mi)} mi radius</td>` : ''}
+              </tr></table>
+              <div style="margin-top:12px;font-size:13px;font-family:Arial,Helvetica,sans-serif;">
+                <a href="${esc(mapsUrl)}" style="color:#b45309;text-decoration:none;font-weight:bold;">Open in Google Maps →</a>
+                ${m.url ? `&nbsp;&nbsp;&nbsp;<a href="${esc(m.url)}" style="color:#b45309;text-decoration:none;font-weight:bold;">Source →</a>` : ''}
+              </div>
+            </td></tr>
+          </table>
+        </td></tr>`;
+    }).join('');
+
+    const dateLine = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'America/New_York' });
+    const count = matches.length;
+    return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PCG Map alert</title></head>
+<body style="margin:0;padding:0;background:#f3f4f6;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6;">
+    <tr><td align="center" style="padding:24px 12px;">
+      <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
+        <tr><td style="background:#0b0d10;border-radius:10px 10px 0 0;padding:22px 24px;font-family:Georgia,'Times New Roman',serif;">
+          <div style="color:#d4a72c;font-size:20px;letter-spacing:.12em;font-weight:bold;">PEOPLE CAPITAL GROUP</div>
+          <div style="color:#9ca3af;font-size:12px;letter-spacing:.08em;margin-top:4px;font-family:Arial,Helvetica,sans-serif;">PCG MAP · NEARBY OPPORTUNITIES</div>
+        </td></tr>
+        <tr><td style="background:#f9fafb;padding:22px 24px 8px;font-family:Arial,Helvetica,sans-serif;">
+          <div style="font-size:20px;font-weight:bold;color:#111827;">${count} new ${count === 1 ? 'opportunity' : 'opportunities'} near our sites</div>
+          <div style="font-size:13px;color:#6b7280;margin-top:4px;">${esc(dateLine)} · closest first</div>
+        </td></tr>
+        <tr><td style="background:#f9fafb;padding:12px 24px 4px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${cards}</table>
+        </td></tr>
+        <tr><td align="center" style="background:#f9fafb;padding:6px 24px 26px;">
+          <a href="${esc(siteUrl)}" style="display:inline-block;background:#d4a72c;color:#111827;font-family:Arial,Helvetica,sans-serif;font-weight:bold;font-size:14px;text-decoration:none;padding:12px 22px;border-radius:6px;">Review in PCG Map</a>
+          <div style="font-size:12px;color:#6b7280;margin-top:10px;font-family:Arial,Helvetica,sans-serif;">Admin → Nearby opportunities → Add to map or Dismiss</div>
+        </td></tr>
+        <tr><td style="background:#0b0d10;border-radius:0 0 10px 10px;padding:14px 24px;font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#9ca3af;">
+          Sources: FDIC BankFind (bank branch closings) and PA Department of Labor WARN notices. Sent automatically by the daily PCG Map scan.
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body></html>`;
+}
+
+async function sendAlert(matches, now = new Date()) {
     const key = process.env.RESEND_API_KEY;
     const to = (process.env.ALERT_EMAIL_TO || '').split(',').map((s) => s.trim()).filter(Boolean);
     if (!key || !to.length || !matches.length) return false;
-    const icon = { bank: '🏦', closure: '🏭', listing: '🏷️' };
-    const lines = matches.map((m) => `${icon[m.kind] || '•'} ${m.title} — ${m.address || 'address n/a'}\n`
-        + `   ${m.distance_mi} mi from ${m.location_label}${m.district ? ` (${m.district})` : ''}`
-        + `${m.event_date ? `, effective ${m.event_date}` : ''}${m.url ? `\n   ${m.url}` : ''}`);
+    const siteUrl = process.env.URL || 'https://bww-devop.netlify.app'; // Netlify sets URL to the site's main address
     const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
             from: process.env.ALERT_EMAIL_FROM || 'PCG Map <onboarding@resend.dev>',
             to,
-            subject: `PCG Map: ${matches.length} new opportunit${matches.length === 1 ? 'y' : 'ies'} near our sites`,
-            text: `${lines.join('\n\n')}\n\nReview them in PCG Map > Admin > Nearby opportunities.`,
+            subject: alertSubject(matches),
+            html: alertHtml(matches, siteUrl, now),
+            text: alertText(matches, siteUrl),
         }),
     });
     return res.ok;
@@ -280,11 +371,22 @@ async function loadLocations() {
     return Array.isArray(r.data) ? r.data : [];
 }
 
+// Supabase (PostgREST) rejects a bulk insert unless every row has exactly the same keys,
+// so every row is built from this fixed column list, with null for anything missing.
+const ROW_COLUMNS = [
+    'source', 'source_key', 'kind', 'title', 'address', 'lat', 'lng', 'event_date', 'url', 'details',
+    'location_id', 'location_label', 'location_type', 'district', 'distance_mi', 'radius_mi', 'status',
+];
+
+function normalizeRow(row) {
+    return Object.fromEntries(ROW_COLUMNS.map((c) => [c, row[c] === undefined ? null : row[c]]));
+}
+
 function rowFor(event, locations) {
-    if (event.lat == null || event.lng == null) return { ...event, status: 'no_coords' };
+    if (event.lat == null || event.lng == null) return normalizeRow({ ...event, status: 'no_coords' });
     const m = matchPoint({ lat: event.lat, lng: event.lng }, locations);
     const { inRange, ...match } = m;
-    return { ...event, ...match, status: inRange ? 'pending' : 'out_of_range' };
+    return normalizeRow({ ...event, ...match, status: inRange ? 'pending' : 'out_of_range' });
 }
 
 async function recordRun(fields) {
@@ -331,8 +433,11 @@ async function runOpportunityScan({ maxGeocode = 15, sleepMs = 1100, notify = fa
         rows.push(rowFor(e, locations));
     }
     if (rows.length) {
-        const ins = await rest('/opportunities', { method: 'POST', prefer: 'resolution=ignore-duplicates', body: rows });
-        if (!ins.ok) throw new Error(`Saving opportunities failed (status ${ins.status}).`);
+        const ins = await rest('/opportunities?on_conflict=source_key', { method: 'POST', prefer: 'resolution=ignore-duplicates', body: rows });
+        if (!ins.ok) {
+            const detail = ins.data && typeof ins.data === 'object' ? ins.data.message || ins.data.code : ins.data;
+            throw new Error(`Saving opportunities failed (status ${ins.status}${detail ? `: ${detail}` : ''}).`);
+        }
     }
 
     // Retry geocoding for earlier events that still have no coordinates.
@@ -368,5 +473,5 @@ module.exports = {
     FDIC_URL, PA_WARN_URL, radiusFor, miles, locationLabel, matchPoint,
     fdicQueryUrl, parseFdic, fetchFdicClosings,
     htmlToLines, parseWarnHtml, extractAddresses, splitAddress, parseUsDate, warnEvents, fetchPaWarn,
-    sendAlert, runOpportunityScan,
+    alertSubject, alertHtml, alertText, sendAlert, runOpportunityScan,
 };

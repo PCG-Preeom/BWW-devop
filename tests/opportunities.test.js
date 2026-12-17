@@ -148,6 +148,9 @@ test('runOpportunityScan stores every new event and marks in-radius ones pending
     assert.equal(byKey['Gap, LLC closing'].status, 'pending');
     assert.equal(byKey['Gap, LLC closing'].location_label, 'Dunkin #304863 (18th St)');
     assert.equal(inserted.filter((r) => r.status === 'no_coords').length, 2);
+    // PostgREST bulk inserts need identical keys on every row.
+    const keySets = new Set(inserted.map((r) => Object.keys(r).sort().join(',')));
+    assert.equal(keySets.size, 1);
     assert.equal(result.newMatches, 2);
     assert.equal(runs[0].new_matches, 2);
 });
@@ -175,6 +178,10 @@ test('sendAlert emails matches only when Resend is configured', async () => {
     assert.equal(await opp.sendAlert([match]), true);
     assert.deepEqual(calls[0].body.to, ['a@pcg.com', 'b@pcg.com']);
     assert.ok(calls[0].body.text.includes('0.4 mi from MP 21521 (District 3)'));
+    assert.ok(calls[0].body.html.includes('PEOPLE CAPITAL GROUP'));
+    assert.ok(calls[0].body.html.includes('0.4 mi from MP 21521 · District 3'));
+    assert.equal(calls[0].body.subject, 'PCG Map: Bank branch closing 0.4 mi from District 3');
+    assert.ok(!opp.alertHtml([{ ...match, title: '<script>x</script>' }], 'https://x').includes('<script>x'));
     delete process.env.RESEND_API_KEY;
     delete process.env.ALERT_EMAIL_TO;
 });
